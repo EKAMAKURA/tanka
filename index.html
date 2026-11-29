@@ -786,7 +786,16 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
         heads: makeHeads(n, st.head, kanjiData, rng), themes: makeThemes(n, st.theme, rng),
       });
       try { await db.put('current', gid); return gid; }
-      catch (e) { ignoreDenied(e); await db.remove('games/' + gid); return false; }
+      catch (e) { ignoreDenied(e); }
+      // current が中身の消えたゲームを指したまま残っていたら（中止の途中で落ちた等）、片付けてもう一度
+      try {
+        const cur = await db.get('current');
+        if (cur && cur !== gid && !(await db.get('games/' + cur + '/meta'))) {
+          await db.remove('current');
+          await db.put('current', gid); return gid;
+        }
+      } catch (e) { ignoreDenied(e); }
+      await db.remove('games/' + gid); return false;
     },
 
     /** 戻り値: 書けたら true、先に誰かが書いていたら false */
@@ -1765,6 +1774,14 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     return (m[S.conn] || '') + ' · ' + VERSION;
   }
   function connLine() { return h('div', { id: 'conn', text: connText() }); }
+  /** ゲーム中どの画面からでも（観戦中の人も）ゲームを中止してロビーに戻す。落ちた人がいて進まないとき用 */
+  function abortButton(game) {
+    return h('button', { class: 'link abort', onclick: () => act(async () => {
+      if (!confirm('このゲームを中止して、みんなの画面をロビーに戻します。書いた歌は消えます。いいですか？')) return;
+      const done = await TU.Actions.reset(S.db, game.id);
+      if (done === false) toast('ほかの人がもうロビーに戻しています');
+    }) }, 'ゲームを中止してロビーに戻す');
+  }
   function nameOf(game, p) { return (game && game.names[p]) || (S.tree && S.tree.players && S.tree.players[p] && S.tree.players[p].name) || '？'; }
   function iconOf(game, p) { return (game && game.icons[p]) || (S.tree && S.tree.players && S.tree.players[p] && S.tree.players[p].icon) || null; }
 
@@ -1920,6 +1937,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
           input, yomiBox,
           h('div', { class: 'counter' }, h('span', { text: 'ひらがな・カタカナ・漢字OK' }), h('span', null, '音数 ', cnt)),
           err, btn),
+        abortButton(game),
         connLine());
       check();
       return () => {
@@ -1991,6 +2009,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
           if (!g || g.id !== game.id) return;
           await TU.Actions.skipPending(S.db, g, r);
         }) }, '待たずに進める'),
+        abortButton(game),
         connLine());
       return () => {
         const g = TU.currentGame(S.tree); if (!g) return;
@@ -2009,6 +2028,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
         h('h2', { text: 'いまゲーム中です' }),
         h('div', { class: 'card' }, h('p', { class: 'note', text: '途中からは参加できません。次のゲームから一緒に遊べます。' }), txt),
         quizCard(),
+        abortButton(game),
         connLine());
       return () => {
         const g = TU.currentGame(S.tree); if (!g) return;
@@ -2045,6 +2065,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
           if (!g || g.id !== game.id) return;
           await TU.Actions.closeVote(S.db, g);
         }) }, '投票を締め切る') : null,
+        abortButton(game),
         connLine());
       return () => {
         const g = TU.currentGame(S.tree); if (!g) return;
