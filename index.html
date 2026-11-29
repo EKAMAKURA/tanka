@@ -162,7 +162,8 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     { id: 'family', name: '家族' }, { id: 'animal', name: '動物' }, { id: 'weather', name: '天気' },
     { id: 'holiday', name: '休みの日' }, { id: 'dream', name: '夢' },
   ];
-  const DEFAULT_SETTINGS = { amari: true, head: 'hira', theme: 'none', showAll: true };
+  // head: 各行の頭文字（なし／ひらがな）。kanji1: 1句目だけ漢字。kataOne: 2〜5句目のどれか1つ（用紙ごとにランダム）をカタカナ
+  const DEFAULT_SETTINGS = { amari: true, head: 'hira', theme: 'none', showAll: true, kanji1: false, kataOne: false };
 
   // ---- 文字・音数 ----
   function normalize(s) {
@@ -242,6 +243,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     if (mora < 0) { res.error = needYomi ? 'よみはひらがなで書いてください' : '使えない文字があります'; return res; }
     const head = opts.head;
     if (head && opts.mode !== 'none') {
+      // 句ごとに指定の種類が違うので、指定文字そのものから判定のしかたを決める
       const first = Array.from(stripPunct(text))[0];
       // ひらがな指定: 先頭がかなならその字、漢字なら読みの先頭で判定
       const okHead = opts.mode === 'hira' ? (normalize(first) === head || (!isKanaOnly(first) && rd.first === head)) : first === head;
@@ -276,16 +278,32 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
   }
   const pick = (arr, rng) => arr[Math.floor(rng() * arr.length)];
 
-  /** 用紙×行の指定文字。mode='none' なら null */
-  function makeHeads(n, mode, kanjiData, rng) {
+  /** 指定文字の種類（validateLine の mode に渡す） */
+  function headModeOf(ch) {
+    if (!ch) return 'none';
+    const c = ch.codePointAt(0);
+    if (c >= 0x3041 && c <= 0x3096) return 'hira';
+    if (c >= 0x30a1 && c <= 0x30f6) return 'kata';
+    return 'kanji';
+  }
+
+  /**
+   * 用紙×行の指定文字。指定のない句は ''。どの句にも指定がなければ null。
+   * opt.kanji1: 1句目を漢字に。opt.kataOne: 2〜5句目のどれか1つ（用紙ごとにランダム）をカタカナに。
+   */
+  function makeHeads(n, mode, kanjiData, rng, opt) {
     rng = rng || Math.random;
+    opt = opt || {};
     if (mode === undefined) mode = 'hira';
     const pool = headPool(mode, kanjiData);
-    if (!pool) return null;
+    const kanjiPool = opt.kanji1 ? headPool('kanji', kanjiData) : null;
+    if (!pool && !kanjiPool && !opt.kataOne) return null;
     const heads = [];
     for (let s = 0; s < n; s++) {
       const row = [];
-      for (let r = 0; r < ROWS; r++) row.push(pick(pool, rng));
+      for (let r = 0; r < ROWS; r++) row.push(pool ? pick(pool, rng) : '');
+      if (kanjiPool) row[0] = pick(kanjiPool, rng);
+      if (opt.kataOne) row[1 + Math.floor(rng() * (ROWS - 1))] = pick(HEAD_KATA, rng);
       heads.push(row);
     }
     return heads;
@@ -305,9 +323,14 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
 
   function cleanSettings(x) {
     const s = Object.assign({}, DEFAULT_SETTINGS, x || {});
+    // 前の版の「全部カタカナ」「全部漢字」は、ひらがな＋新しい指定に読み替える
+    let head = s.head, kanji1 = !!s.kanji1, kataOne = !!s.kataOne;
+    if (head === 'kata') { head = 'hira'; kataOne = true; }
+    if (head === 'kanji') { head = 'hira'; kanji1 = true; }
     return {
       amari: !!s.amari,
-      head: HEAD_MODES.indexOf(s.head) >= 0 ? s.head : 'none',
+      head: head === 'hira' || head === 'none' ? head : 'none',
+      kanji1, kataOne,
       theme: s.theme === 'random' || THEMES.some((t) => t.id === s.theme) ? s.theme : 'none',
       showAll: !!s.showAll,
     };
@@ -785,7 +808,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
       for (const p of online) { names[p.pid] = p.name; members[p.pid] = true; if (p.icon) icons[p.pid] = p.icon; }
       await db.put('games/' + gid + '/meta', {
         createdAt: SERVER_TIME, players: online.map((p) => p.pid), names, members, icons, settings: st,
-        heads: makeHeads(n, st.head, kanjiData, rng), themes: makeThemes(n, st.theme, rng),
+        heads: makeHeads(n, st.head, kanjiData, rng, st), themes: makeThemes(n, st.theme, rng),
       });
       try { await db.put('current', gid); return gid; }
       catch (e) { ignoreDenied(e); }
@@ -836,7 +859,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
 
   const api = {
     PATTERN, ROWS, HEAD_CHARS, HEAD_KATA, KANJI_HEAD_EXCLUDE, MAX_PLAYERS, THEMES, DEFAULT_SETTINGS, HEAD_MODES,
-    normalize, countMora, validateLine, needsYomi, readingOf, toKata, isKanaOnly, cleanSettings, headPool, makeThemes,
+    normalize, countMora, validateLine, needsYomi, readingOf, toKata, headModeOf, isKanaOnly, cleanSettings, headPool, makeThemes,
     makeQuiz, quizPool, readingsOf, kunShow, makeMathQuiz, makeUnitQuiz, QUIZ_MODES, UNIT_FAMILIES, fmtNum,
     sheetOf, writerOf, makeHeads, getLine, currentRow, voteCount, deriveState, pendingWriters, tally,
     familyKey, rulesFor, applyPut, applyPatch, asArray, normalizeGame, currentGame, onlinePlayers,
@@ -1802,8 +1825,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     try { return await fn(); } catch (e) { fail(e); } finally { S.busy = false; }
   }
 
-  const HEAD_LABEL = { none: 'なし', hira: 'ひらがな', kata: 'カタカナ', kanji: '漢字（小4）' };
-  const HEAD_DESC = { none: '自由に書き始めます', hira: '各行の最初の1文字（ひらがな）が指定されます', kata: '各行の最初の1文字がカタカナで指定されます（カタカナで書き始める）', kanji: '各行の最初の1文字が小学4年生で習う漢字で指定されます' };
+  const HEAD_DESC = { none: '自由に書き始めます（下の漢字・カタカナの指定だけ付きます）', hira: '各行の最初の1文字（ひらがな）が指定されます' };
 
   // ---- ロビー ----
   function renderLobby() {
@@ -1830,14 +1852,15 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
           sync: (st) => { btns.forEach((b) => b.classList.toggle('on', b.getAttribute('data-v') === st[key])); desc.textContent = descOf(st[key]); },
         };
       };
-      const headItems = TU.HEAD_MODES.filter((m) => m !== 'kanji' || KANJI).map((m) => [m, HEAD_LABEL[m]]);
       const controls = [
-        seg('head', '一文字目の指定', headItems, (v) => HEAD_DESC[v] || ''),
+        seg('head', '一文字目の指定', [['none', 'なし'], ['hira', 'ひらがな']], (v) => HEAD_DESC[v] || ''),
+        KANJI ? sw('kanji1', '1句目は漢字', '1句目の最初の1文字が、小学4年生で習う漢字で指定されます') : null,
+        sw('kataOne', 'どこか1句はカタカナ', '2〜5句目のどれか1つ（用紙ごとにランダム）の最初の1文字が、カタカナで指定されます'),
         seg('theme', 'テーマ', [['none', 'なし'], ['random', 'おまかせ']].concat(TU.THEMES.map((t) => [t.id, t.name])),
           (v) => v === 'none' ? '自由に詠みます' : v === 'random' ? '用紙ごとにテーマがランダムに決まります。沿わなくてもOK' : '全員の用紙が同じテーマ。沿わなくてもOK'),
         sw('amari', '字余りOK', '音数が多いときは確認してから提出できます（字足らずは不可）'),
         sw('showAll', '前の行を全部見せる', 'オフにすると直前の1行だけ見えます（意外な歌になります）'),
-      ];
+      ].filter(Boolean);
       put(root, topBar(),
         h('h2', null, 'いまいる家族 ', count),
         list,
@@ -1883,7 +1906,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     if (TU.getLine(game, s, r) || S.sent[dkey]) return renderWaiting(game, r, s);
     const target = TU.PATTERN[r];
     const st = game.settings;
-    const head = game.heads ? game.heads[s][r] : null;
+    const head = (game.heads && game.heads[s] && game.heads[s][r]) || null; // 指定のない句は ''
     show('write:' + dkey, (root) => {
       const draft = S.drafts[dkey] || { text: '', yomi: '' };
       const input = h('input', { type: 'text', lang: 'ja', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', maxlength: 20, value: draft.text, placeholder: head ? '「' + head + '」から始まる句' : '句を書く' });
@@ -1910,7 +1933,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
 
       const check = () => {
         S.drafts[dkey] = { text: input.value, yomi: yomiIn.value };
-        const v = TU.validateLine({ text: input.value, yomi: yomiIn.value, target, mode: st.head, head, amari: st.amari });
+        const v = TU.validateLine({ text: input.value, yomi: yomiIn.value, target, mode: TU.headModeOf(head), head, amari: st.amari });
         yomiBox.style.display = v.needYomi ? '' : 'none';
         cnt.textContent = v.mora + ' / ' + target;
         cnt.className = v.ok ? (v.amari ? 'am' : 'ok') : 'ng';
