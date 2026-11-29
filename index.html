@@ -62,6 +62,21 @@ button.link { background: none; color: var(--sub); font-size: 14px; padding: 8px
 .sheet .ln.hidden { color: #b9ae9f; }
 .sheet .ln.now { color: var(--shu); }
 .skipped { color: #a99f92; }
+/* 書く画面: 前の行と指定文字を上に固定（キーボードが出ても見えるように詰める） */
+.pin { position: sticky; top: 0; z-index: 5; background: var(--paper); margin: 0 -16px; padding: calc(6px + env(safe-area-inset-top)) 16px 8px; border-bottom: 1px solid var(--line); }
+.pin .ttl { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px; }
+.pin .ttl b { font-family: var(--mincho); font-size: 18px; }
+.pin .theme { margin: 4px 0 0; font-size: 13px; padding: 2px 10px; }
+.mini { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; margin-top: 6px; }
+.mini .ln { font-family: var(--mincho); font-size: 18px; line-height: 1.5; padding: 4px 0; display: flex; gap: 8px; align-items: center; border-bottom: 1px dashed var(--line); min-height: 36px; }
+.mini .ln:last-child { border-bottom: 0; }
+.mini .ln .k { font-family: var(--gothic); font-size: 11px; color: var(--sub); width: 2.4em; flex: none; }
+.mini .ln.hidden { color: #b9ae9f; }
+.mini .ln.now { color: var(--shu); }
+.mini .ln .head { font-size: 20px; min-width: 32px; height: 32px; line-height: 32px; border-radius: 8px; margin-right: 0; }
+.mini .ln .draft { color: var(--ink); }
+.mini .ln .draft:empty::after { content: 'ここを書きます'; color: #c9b9a8; }
+.write-form { padding-top: 12px; }
 .head { display: inline-block; font-family: var(--mincho); font-size: 30px; color: #fff; background: var(--shu); border-radius: 10px; min-width: 48px; height: 48px; line-height: 48px; text-align: center; margin-right: 8px; vertical-align: middle; }
 .counter { display: flex; justify-content: space-between; margin: 8px 2px 10px; font-size: 15px; }
 .counter b { font-size: 22px; }
@@ -178,10 +193,31 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     const c = ch.codePointAt(0);
     return c >= 0x3041 && c <= 0x3094 ? String.fromCodePoint(c + 0x60) : ch;
   }
-  const isKanaOnly = (s) => countMora(normalize(s)) >= 0;
-  /** よみ欄が必要か（ひらがな・カタカナ・ー 以外を含む） */
-  function needsYomi(text) { const t = normalize(text); return t.length > 0 && countMora(t) < 0; }
+  // 音数に関係ない記号（句に入れてもよい。数えない）
+  const PUNCT = /[、。，．,.！？!?・…‥「」『』（）()［］\[\]"'“”‘’♪☆★♡♥❤〇◯…]/g;
+  const stripPunct = (s) => String(s == null ? '' : s).replace(PUNCT, '');
+  const isKanaOnly = (s) => countMora(normalize(stripPunct(s))) >= 0;
+  /** よみ欄が必要か（記号を除いて、ひらがな・カタカナ・ー 以外を含む） */
+  function needsYomi(text) { const t = normalize(stripPunct(text)); return t.length > 0 && countMora(t) < 0; }
   const trimText = (s) => String(s == null ? '' : s).replace(/[\s　]+/g, '');
+
+  /**
+   * 句の読みを決める。漢字を含む句は、よみ欄に「全体のよみ」でも「漢字の部分だけのよみ」でも入れられる。
+   * 句のかなの部分が、よみの中に順番どおり全部入っていれば全体のよみ、そうでなければ漢字部分だけのよみとみなす。
+   * 戻り値: { mora, first(読みの先頭の字), full(全体のよみか) } / よみが無い・不正なら mora = -1
+   */
+  function readingOf(text, yomi) {
+    const t = normalize(stripPunct(text));
+    if (countMora(t) >= 0) return { mora: countMora(t), first: t[0] || '', full: true };
+    const y = normalize(stripPunct(yomi));
+    if (!y || countMora(y) < 0) return { mora: -1, first: '', full: false };
+    const kanaSegs = t.split(/[^ぁ-ゖー]+/).filter(Boolean);
+    let pos = 0, full = true;
+    for (const seg of kanaSegs) { const k = y.indexOf(seg, pos); if (k < 0) { full = false; break; } pos = k + seg.length; }
+    const startsKana = /^[ぁ-ゖー]/.test(t);
+    if (full) return { mora: countMora(y), first: y[0], full: true };
+    return { mora: countMora(kanaSegs.join('')) + countMora(y), first: startsKana ? t[0] : y[0], full: false };
+  }
 
   /**
    * 1行の検査。opts: { text, yomi, target, mode, head, amari }
@@ -190,23 +226,24 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
   function validateLine(opts) {
     const text = trimText(opts.text);
     const needYomi = needsYomi(text);
-    const yomiN = normalize(opts.yomi);
-    const base = needYomi ? yomiN : normalize(text);
-    const mora = countMora(base);
+    const yomiN = normalize(stripPunct(opts.yomi));
+    const rd = readingOf(text, needYomi ? opts.yomi : '');
+    const mora = rd.mora;
     const res = { ok: false, amari: false, mora: Math.max(0, mora), text, yomi: needYomi ? yomiN : '', needYomi, error: '' };
     const target = opts.target;
     if (!text) { res.error = '句を入力してください'; return res; }
     if (text.length > MAX_TEXT) { res.error = MAX_TEXT + '文字までです'; return res; }
-    const head = opts.head;
-    if (head && opts.mode !== 'none') {
-      const first = Array.from(text)[0];
-      const okHead = opts.mode === 'hira' ? normalize(first) === head : first === head;
-      if (!okHead) { res.error = '「' + head + '」から始めてください'; return res; }
-    }
+    if (!stripPunct(text)) { res.error = '記号だけでは書けません'; return res; }
     if (needYomi && !yomiN) { res.error = 'よみをひらがなで入れてください'; return res; }
     if (mora < 0) { res.error = needYomi ? 'よみはひらがなで書いてください' : '使えない文字があります'; return res; }
-    const firstKana = base[0];
-    if (SMALL.indexOf(firstKana) >= 0 || firstKana === 'ー') { res.error = '小さい字や「ー」では始められません'; return res; }
+    const head = opts.head;
+    if (head && opts.mode !== 'none') {
+      const first = Array.from(stripPunct(text))[0];
+      // ひらがな指定: 先頭がかなならその字、漢字なら読みの先頭で判定
+      const okHead = opts.mode === 'hira' ? (normalize(first) === head || (!isKanaOnly(first) && rd.first === head)) : first === head;
+      if (!okHead) { res.error = '「' + head + '」から始めてください'; return res; }
+    }
+    if (SMALL.indexOf(rd.first) >= 0 || rd.first === 'ー') { res.error = '小さい字や「ー」では始められません'; return res; }
     if (mora < target) { res.error = 'いま ' + mora + ' 音です（あと ' + (target - mora) + ' 音）'; return res; }
     if (mora > target) {
       if (!opts.amari) { res.error = 'いま ' + mora + ' 音です（' + target + ' 音にしてください）'; return res; }
@@ -653,7 +690,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
 
   const api = {
     PATTERN, ROWS, HEAD_CHARS, HEAD_KATA, KANJI_HEAD_EXCLUDE, MAX_PLAYERS, THEMES, DEFAULT_SETTINGS, HEAD_MODES,
-    normalize, countMora, validateLine, needsYomi, toKata, isKanaOnly, cleanSettings, headPool, makeThemes,
+    normalize, countMora, validateLine, needsYomi, readingOf, toKata, isKanaOnly, cleanSettings, headPool, makeThemes,
     makeQuiz, quizPool, readingsOf, kunShow,
     sheetOf, writerOf, makeHeads, getLine, currentRow, voteCount, deriveState, pendingWriters, tally,
     familyKey, rulesFor, applyPut, applyPatch, asArray, normalizeGame, currentGame, onlinePlayers,
@@ -1414,7 +1451,9 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
   function show(key, build) {
     if (key === S.screenKey) { if (S.update) S.update(); return; }
     S.screenKey = key;
+    if (S.cleanup) { S.cleanup(); S.cleanup = null; }
     app.replaceChildren();
+    window.scrollTo && window.scrollTo(0, 0);
     S.update = build(app) || null;
     if (S.update) S.update();
   }
@@ -1672,22 +1711,6 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
 
   // ---- 書く ----
   function lineText(l) { return l ? (l.skipped ? '（おやすみ）' : l.text) : ''; }
-  function sheetView(game, s, r, mode) {
-    const box = h('div', { class: 'sheet' });
-    for (let k = 0; k < TU.ROWS; k++) {
-      const line = TU.getLine(game, s, k);
-      const label = h('span', { class: 'k', text: TU.PATTERN[k] + '音' });
-      let text, cls = 'ln';
-      if (k < r) {
-        const visible = game.showAll || k === r - 1;
-        if (!visible) { text = '・・・・・'; cls += ' hidden'; }
-        else { text = lineText(line); if (line && line.skipped) cls += ' skipped'; }
-      } else if (k === r && mode === 'write') { text = '← いまここを書きます'; cls += ' now'; }
-      else text = '';
-      box.append(h('div', { class: cls }, label, text));
-    }
-    return box;
-  }
   const themeTag = (game, s) => game.themes && game.themes[s] ? h('div', { class: 'theme', text: 'テーマ：' + game.themes[s] + '（沿わなくてもOK）' }) : null;
 
   function renderWriting(game, r, i) {
@@ -1700,12 +1723,28 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
     const head = game.heads ? game.heads[s][r] : null;
     show('write:' + dkey, (root) => {
       const draft = S.drafts[dkey] || { text: '', yomi: '' };
-      const input = h('input', { type: 'text', lang: 'ja', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', maxlength: 20, value: draft.text, placeholder: head ? head + '…' : '' });
+      const input = h('input', { type: 'text', lang: 'ja', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', maxlength: 20, value: draft.text, placeholder: head ? '「' + head + '」から始まる句' : '句を書く' });
       const yomiIn = h('input', { type: 'text', lang: 'ja', autocomplete: 'off', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', maxlength: 40, value: draft.yomi, placeholder: 'よみ（ひらがな）' });
-      const yomiBox = h('div', null, h('label', { class: 'field', text: '漢字が入っているので、よみをひらがなで入れてください（音数を数えます）' }), yomiIn);
+      const yomiBox = h('div', null, h('label', { class: 'field', text: '漢字が入っています。よみをひらがなで（全体のよみでも、漢字の部分だけでもOK）' }), yomiIn);
       const cnt = h('b'); const err = h('div', { class: 'err' });
-      const prog = h('span');
+      const prog = h('span', { class: 'note' });
       const btn = h('button', { class: 'primary' }, '提出する');
+      const preview = h('span', { class: 'draft' });
+
+      // 上に固定する用紙: 書いた行（見せる設定の行だけ）＋いま書く行。まだの行は出さない
+      const mini = h('div', { class: 'mini' });
+      for (let k = 0; k < r; k++) {
+        const line = TU.getLine(game, s, k);
+        const visible = game.showAll || k === r - 1;
+        const cls = 'ln' + (!visible ? ' hidden' : line && line.skipped ? ' skipped' : '');
+        mini.append(h('div', { class: cls }, h('span', { class: 'k', text: TU.PATTERN[k] + '音' }), visible ? lineText(line) : '・・・・・'));
+      }
+      mini.append(h('div', { class: 'ln now' }, h('span', { class: 'k', text: target + '音' }), head ? h('span', { class: 'head', text: head }) : null, preview));
+      const pin = h('div', { class: 'pin' },
+        h('div', { class: 'ttl' }, h('b', { text: (r + 1) + '行目を書く' }), h('span', { class: 'badge', text: target + '音' }), h('span', { style: 'flex:1' }), prog),
+        themeTag(game, s),
+        mini);
+
       const check = () => {
         S.drafts[dkey] = { text: input.value, yomi: yomiIn.value };
         const v = TU.validateLine({ text: input.value, yomi: yomiIn.value, target, mode: st.head, head, amari: st.amari });
@@ -1713,6 +1752,7 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
         cnt.textContent = v.mora + ' / ' + target;
         cnt.className = v.ok ? (v.amari ? 'am' : 'ok') : 'ng';
         err.textContent = input.value ? (v.ok && v.amari ? '字余り（' + (v.mora - target) + '音多い）' : v.error) : '';
+        preview.textContent = input.value.trim();
         return v;
       };
       const submit = () => act(async () => {
@@ -1728,22 +1768,28 @@ ol.steps { padding-left: 1.4em; line-height: 1.8; margin: 0; }
         render();
       });
       const onKey = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); } };
-      input.addEventListener('input', check); yomiIn.addEventListener('input', check);
-      input.addEventListener('keydown', onKey); yomiIn.addEventListener('keydown', onKey);
+      // 入力欄に触れたら、用紙が画面のいちばん上に来るようにする（iPhone はキーボードで画面が押し上げられるため）
+      const pinToTop = () => { if (pin.scrollIntoView) pin.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+      const onFocus = () => { setTimeout(pinToTop, 350); };
+      [input, yomiIn].forEach((el) => {
+        el.addEventListener('input', check); el.addEventListener('keydown', onKey); el.addEventListener('focus', onFocus);
+      });
+      if (window.visualViewport) {
+        const vv = () => { if (document.activeElement === input || document.activeElement === yomiIn) pinToTop(); };
+        window.visualViewport.addEventListener('resize', vv);
+        S.cleanup = () => window.visualViewport.removeEventListener('resize', vv);
+      }
       btn.addEventListener('click', submit);
-      put(root, topBar(game),
-        h('h2', null, (r + 1) + '行目を書く ', h('span', { class: 'badge', text: target + '音' })),
-        h('p', { class: 'note' }, r === 0 ? '歌のはじまりです。' : 'この用紙の続きを書きます。', ' ', prog),
-        themeTag(game, s),
-        sheetView(game, s, r, 'write'),
-        head ? h('p', null, h('span', { class: 'head', text: head }), 'から始めてください') : null,
-        input, yomiBox,
-        h('div', { class: 'counter' }, h('span', { text: 'ひらがな・カタカナ・漢字OK' }), h('span', null, '音数 ', cnt)),
-        err, btn, connLine());
+      put(root, pin,
+        h('div', { class: 'write-form' },
+          input, yomiBox,
+          h('div', { class: 'counter' }, h('span', { text: 'ひらがな・カタカナ・漢字OK' }), h('span', null, '音数 ', cnt)),
+          err, btn),
+        connLine());
       check();
       return () => {
         const g = TU.currentGame(S.tree);
-        if (g) prog.textContent = '（提出 ' + (n - TU.pendingWriters(g, r).length) + '/' + n + '）';
+        if (g) prog.textContent = '提出 ' + (n - TU.pendingWriters(g, r).length) + '/' + n;
       };
     });
   }
